@@ -3,6 +3,9 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+#YOLO models
+*.pt
+
 # C extensions
 *.so
 
