@@ -1,7 +1,7 @@
+import argparse
 import sys
-import time
 from argparse import ArgumentParser
-from typing import Tuple, List
+from typing import Tuple, List, Dict, Any
 
 import cv2
 import pandas as pd
@@ -14,9 +14,11 @@ from ultralytics import YOLO
 EMPTY = 'empty'
 OCCUPIED = 'occupied'
 MIN_EVENT_INTERVAL = 2.
+OUTPUT_VIDEO_NAME = 'output.mp4'
+OUTPUT_CSV_FILE_NAME = 'output.csv'
 
 
-def parse_arguments() -> None:
+def parse_arguments() -> argparse.Namespace:
     """
     Парсинг флагов в командной строке
     """
@@ -61,7 +63,7 @@ def detect_people(frame: cv2.typing.MatLike, model: YOLO) -> List[Tuple[int, int
 
 def is_intersection_with_table(box: Tuple[int, int, int, int], roi: cv2.typing.Rect) -> bool:
     """
-    Проверка на пересечение
+    Проверка на пересечение bbox человека с областью стола
     """
     bx1, by1, bx2, by2 = box
     rx, ry, rw, rh = roi
@@ -69,9 +71,9 @@ def is_intersection_with_table(box: Tuple[int, int, int, int], roi: cv2.typing.R
     return not (bx2 < rx or bx1 > rx + rw or by2 < ry or by1 > ry + rh)
 
 
-def main(video_path: str) -> None:
+def init_video_capture(video_path: str) -> Tuple[cv2.VideoCapture, float, int, int]:
     """
-    Основной скрипт для запуска
+    Открытие видео и получение параметров
     """
     # Инициация видео
     cap = cv2.VideoCapture(video_path)
@@ -79,76 +81,105 @@ def main(video_path: str) -> None:
         print(f'[ERROR] Не удалось открыть видео {video_path}.')
         sys.exit(1)
 
-    # Получение первого кадра
+    # Настройка параметров для записи видео
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    return cap, fps, width, height
+
+
+def read_first_frame(cap: cv2.VideoCapture) -> cv2.Mat:
+    """
+    Чтение первого кадра видео
+    """
     ret, frame = cap.read()
     if not ret:
         print('[ERROR] Не удалось прочитать первый кадр.')
         sys.exit(1)
 
-    # Выделение стола
-    roi, x, y, w, h = select_table_roi(frame)
-    print(f'[INFO] Выбранный столик: {roi}')
+    return frame
 
-    # Загрузка модели
+
+def load_yolo_model() -> YOLO:
+    """
+    Загрузка модели YOLOv8
+    """
     print('[INFO] Загрузка модели YOLO...')
     model = YOLO('yolov8n.pt')
     print('[INFO] Модель загружена.')
 
-    print('[INFO] Для закрытия окна нажмите Esc.')
+    return model
 
+
+def create_video_writer(fps: float, width: int, height: int) -> cv2.VideoWriter:
+    """
+    Создание объекта для записи видео
+    """
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    out = cv2.VideoWriter(OUTPUT_VIDEO_NAME, fourcc, fps, (width, height))
+
+    return out
+
+
+def process_video(
+        cap: cv2.VideoCapture,
+        out: cv2.VideoWriter,
+        model: YOLO,
+        roi: cv2.typing.Rect,
+        fps: float
+) -> List[Dict[str, Any]]:
+    """
+    Основной цикл обработки видео
+    """
+    x, y, w, h = roi
+    current_state = EMPTY
+    last_event_time = 0.
+    events: List[Dict[str, Any]] = []
+    frame_idx = 0
+
+    print('[INFO] Для закрытия окна нажмите Esc.')
     cv2.namedWindow('Processing', cv2.WINDOW_NORMAL)
     cv2.resizeWindow('Processing', 1280, 720)
 
-    # Настройки для состояний
-    current_state = EMPTY
-    last_event_time = 0
-    events = []
-
-    # Основной цикл анализа видео
     while True:
-        # Получение кадра
         ret, frame = cap.read()
         if not ret:
             break
 
-        timestamp = time.time()
-
-        # Получение координат людей
+        timestamp = frame_idx / fps
         people_boxes = detect_people(frame, model)
-        # Проверка на пересечение области человека и области стола
         people_in_roi = [box for box in people_boxes if is_intersection_with_table(box, roi)]
-        # Определение текущего состояния
         new_state = OCCUPIED if len(people_in_roi) > 0 else EMPTY
-        # Проверка переходного состояния
+
         if new_state != current_state:
             time_since_last_event = timestamp - last_event_time
 
             if time_since_last_event > MIN_EVENT_INTERVAL:
+
                 if current_state == EMPTY and new_state == OCCUPIED:
                     print(f'[EVENT] К столику подошли в {timestamp:.2f}')
                     events.append({
-                        'timestamp': timestamp,
-                        'event': 'table_enter',
+                        'Временная метка': timestamp,
+                        'Событие': 'Занят',
                     })
 
                 elif current_state == OCCUPIED and new_state == EMPTY:
                     print(f'[EVENT] Столик освободился в {timestamp:.2f}')
                     events.append({
-                        'timestamp': timestamp,
-                        'event': 'table_freed',
+                        'Временная метка': timestamp,
+                        'Событие': 'Пуст',
                     })
 
                 current_state = new_state
                 last_event_time = timestamp
-        # Выбор цвета
+
         color = (0, 255, 0) if current_state == EMPTY else (0, 0, 255)
-        # Окрашивание столика
         cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
 
-        # Отображение людей
         for (x1, y1, x2, y2) in people_boxes:
             cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
-        # Текст состояний
+
         cv2.putText(
             frame,
             f'State: {current_state}',
@@ -158,52 +189,43 @@ def main(video_path: str) -> None:
             color,
             2
         )
+
+        out.write(frame)
         cv2.imshow('Processing', frame)
 
-        # Выход по ESC
         if cv2.waitKey(1) & 0xFF == 27:
             break
 
-    cap.release()
-    cv2.destroyAllWindows()
+        frame_idx += 1
 
-    # Аналитика
+    return events
+
+
+def analyze_events(events: List[Dict[str, Any]]) -> None:
+    """
+    Анализ собранных данных событий: создание DataFrame, вычисление интервалов, сохранение CSV
+    """
     print('[INFO] Начало аналитики...')
-    if len(events) == 0:
+    if not events:
         print('[WARNING] Нет событий для анализа.')
         sys.exit(0)
 
-    # Приведение событий "Подходит к столику" и "Столик освободился" к состояниям
-    mapped_events = []
-    for event in events:
-        if event['event'] == 'table_enter':
-            mapped_events.append({
-                'Временная метка': event['timestamp'],
-                'Событие': 'Занят',
-            })
-        elif event['event'] == 'table_freed':
-            mapped_events.append({
-                'Временная метка': event['timestamp'],
-                'Событие': 'Пуст'
-            })
-
-    # Создание DataFrame
-    df = pd.DataFrame(mapped_events)
-    df = df.sort_values('timestamp').reset_index(drop=True)
+    df = pd.DataFrame(events)
+    df = df.sort_values('Временная метка').reset_index(drop=True)
     print(f'[INFO] DataFrame событий:\n{df}')
 
-    # Расчёт интервалов
-    durations = []
+    df.to_csv(OUTPUT_CSV_FILE_NAME, index=False)
+    print(f'[INFO] Данные о событиях сохранены в {OUTPUT_CSV_FILE_NAME}.')
 
+    durations = []
     for i in range(len(df) - 1):
         current_event = df.iloc[i]
         next_event = df.iloc[i + 1]
-
-        if current_event['event'] == 'Пуст' and next_event['event'] == 'Занят':
-            delta = next_event['timestamp'] - current_event['timestamp']
+        if current_event['Событие'] == 'Пуст' and next_event['Событие'] == 'Занят':
+            delta = next_event['Временная метка'] - current_event['Временная метка']
             durations.append(delta)
 
-    if len(durations) == 0:
+    if not durations:
         print('[ERROR] Нет валидных пар "Пуст" -> "Занят"')
         sys.exit(0)
 
@@ -214,7 +236,28 @@ def main(video_path: str) -> None:
     print(f'[INFO] Среднее время до повторного занятия стола: {avg_time:.2f} сек.')
 
 
+def main(video_path: str) -> None:
+    """
+    Основной скрипт для запуска
+    """
+    cap, fps, width, height = init_video_capture(video_path)
+    first_frame = read_first_frame(cap)
+    roi, x, y, w, h = select_table_roi(first_frame)
+    print(f'[INFO] Выбранный столик: {roi}')
+
+    model = load_yolo_model()
+
+    out = create_video_writer(fps, width, height)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+    events = process_video(cap, out, model, roi, fps)
+    cap.release()
+    out.release()
+    cv2.destroyAllWindows()
+
+    analyze_events(events)
+
+
 if __name__ == '__main__':
-    # args = parse_arguments()
-    # main(args.video)
-    main('видео 1.mp4')
+    args = parse_arguments()
+    main(args.video)
