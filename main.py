@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 from typing import Tuple, List
 
 import cv2
+import pandas as pd
 from ultralytics import YOLO
 
 """
@@ -93,6 +94,8 @@ def main(video_path: str) -> None:
     model = YOLO('yolov8n.pt')
     print('[INFO] Модель загружена.')
 
+    print('[INFO] Для закрытия окна нажмите Esc.')
+
     cv2.namedWindow('Processing', cv2.WINDOW_NORMAL)
     cv2.resizeWindow('Processing', 1280, 720)
 
@@ -164,9 +167,51 @@ def main(video_path: str) -> None:
     cap.release()
     cv2.destroyAllWindows()
 
-    print('\nСобытия:')
-    for e in events:
-        print(e)
+    # Аналитика
+    print('[INFO] Начало аналитики...')
+    if len(events) == 0:
+        print('[WARNING] Нет событий для анализа.')
+        sys.exit(0)
+
+    # Приведение событий "Подходит к столику" и "Столик освободился" к состояниям
+    mapped_events = []
+    for event in events:
+        if event['event'] == 'table_enter':
+            mapped_events.append({
+                'Временная метка': event['timestamp'],
+                'Событие': 'Занят',
+            })
+        elif event['event'] == 'table_freed':
+            mapped_events.append({
+                'Временная метка': event['timestamp'],
+                'Событие': 'Пуст'
+            })
+
+    # Создание DataFrame
+    df = pd.DataFrame(mapped_events)
+    df = df.sort_values('timestamp').reset_index(drop=True)
+    print(f'[INFO] DataFrame событий:\n{df}')
+
+    # Расчёт интервалов
+    durations = []
+
+    for i in range(len(df) - 1):
+        current_event = df.iloc[i]
+        next_event = df.iloc[i + 1]
+
+        if current_event['event'] == 'Пуст' and next_event['event'] == 'Занят':
+            delta = next_event['timestamp'] - current_event['timestamp']
+            durations.append(delta)
+
+    if len(durations) == 0:
+        print('[ERROR] Нет валидных пар "Пуст" -> "Занят"')
+        sys.exit(0)
+
+    avg_time = sum(durations) / len(durations)
+    print('[INFO] Интервалы (сек.):')
+    for duration in durations:
+        print(f'{duration:.2f}')
+    print(f'[INFO] Среднее время до повторного занятия стола: {avg_time:.2f} сек.')
 
 
 if __name__ == '__main__':
